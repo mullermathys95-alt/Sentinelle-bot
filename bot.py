@@ -1,5 +1,5 @@
-
 import os
+import json
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -25,6 +25,172 @@ def is_staff(member):
         member.guild_permissions.manage_guild
         or any(role.id == STAFF_ROLE_ID for role in member.roles)
     )
+
+
+
+
+# ========== CONFIGURATION INTERACTIVE (PANNEAU /config) ==========
+
+CONFIG_FILE = "sentinelle_config.json"
+
+CONFIG_ITEMS = {
+    "anti_nuke": ("Anti-Nuke", "Protections"),
+    "anti_bot": ("Anti-Bot", "Protections"),
+    "anti_spam": ("Anti-spam", "Protections"),
+    "anti_lien": ("Anti-lien", "Protections"),
+    "captcha": ("Captcha", "Qui entre"),
+    "invitations": ("Invitations", "Qui entre"),
+    "bienvenue": ("Bienvenue", "Qui entre"),
+    "tag_serveur": ("Tag serveur", "Qui entre"),
+    "permissions": ("Permissions", "Qui entre"),
+    "sanctions": ("Sanctions", "Modération"),
+    "logs": ("Journaux", "Modération"),
+    "equipe": ("Équipe", "Modération"),
+    "tickets": ("Tickets", "Salons et confort"),
+    "niveaux": ("Niveaux", "Communauté"),
+    "commandes_perso": ("Commandes personnalisées", "Communauté"),
+    "vocal": ("Vocal", "Communauté"),
+}
+
+def load_all_configs():
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+            return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+def save_all_configs(data):
+    with open(CONFIG_FILE, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+
+def get_guild_config(guild_id):
+    all_configs = load_all_configs()
+    config = all_configs.get(str(guild_id), {})
+    return {key: bool(config.get(key, False)) for key in CONFIG_ITEMS}
+
+def save_guild_config(guild_id, config):
+    all_configs = load_all_configs()
+    all_configs[str(guild_id)] = config
+    save_all_configs(all_configs)
+
+def make_config_embed(guild, config, selected_key=None):
+    embed = discord.Embed(
+        title="⚙️ Configuration de Sentinelle",
+        description=(
+            "Choisis un réglage dans le menu, puis utilise le bouton "
+            "**Activer / Désactiver**.\n"
+            "Les réglages sont enregistrés dans le fichier de configuration."
+        ),
+        color=discord.Color.blurple()
+    )
+
+    categories = {}
+    for key, (label, category) in CONFIG_ITEMS.items():
+        categories.setdefault(category, []).append(
+            f"{'✅ Activé' if config.get(key, False) else '❌ Désactivé'} — **{label}**"
+        )
+
+    for category, lines in categories.items():
+        embed.add_field(name=category, value="\n".join(lines), inline=False)
+
+    if selected_key in CONFIG_ITEMS:
+        embed.set_footer(text=f"Réglage sélectionné : {CONFIG_ITEMS[selected_key][0]}")
+    else:
+        embed.set_footer(text=f"Serveur : {guild.name} • Sélectionne un réglage ci-dessous")
+
+    return embed
+
+
+class SentinelleConfigView(discord.ui.View):
+    def __init__(self, guild):
+        super().__init__(timeout=600)
+        self.guild_id = guild.id
+        self.guild = guild
+        self.config = get_guild_config(guild.id)
+        self.selected_key = None
+
+        options = [
+            discord.SelectOption(
+                label=label,
+                value=key,
+                description=category
+            )
+            for key, (label, category) in CONFIG_ITEMS.items()
+        ]
+        self.setting_select = discord.ui.Select(
+            placeholder="Choisir un réglage à modifier...",
+            min_values=1,
+            max_values=1,
+            options=options
+        )
+        self.setting_select.callback = self.select_setting
+        self.add_item(self.setting_select)
+
+    async def select_setting(self, interaction: discord.Interaction):
+        self.selected_key = self.setting_select.values[0]
+        await interaction.response.edit_message(
+            embed=make_config_embed(self.guild, self.config, self.selected_key),
+            view=self
+        )
+
+    @discord.ui.button(
+        label="Activer / Désactiver",
+        style=discord.ButtonStyle.primary,
+        emoji="🔁",
+        row=1
+    )
+    async def toggle_setting(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id != self.guild_id:
+            await interaction.response.send_message(
+                "Ce panneau appartient à un autre serveur.", ephemeral=True
+            )
+            return
+
+        if not self.selected_key:
+            await interaction.response.send_message(
+                "Choisis d'abord un réglage dans le menu.", ephemeral=True
+            )
+            return
+
+        self.config[self.selected_key] = not self.config.get(self.selected_key, False)
+        save_guild_config(self.guild_id, self.config)
+
+        await interaction.response.edit_message(
+            embed=make_config_embed(self.guild, self.config, self.selected_key),
+            view=self
+        )
+
+    @discord.ui.button(
+        label="Actualiser",
+        style=discord.ButtonStyle.secondary,
+        emoji="🔄",
+        row=1
+    )
+    async def refresh_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.config = get_guild_config(self.guild_id)
+        await interaction.response.edit_message(
+            embed=make_config_embed(self.guild, self.config, self.selected_key),
+            view=self
+        )
+
+
+@bot.tree.command(name="config", description="Ouvrir le panneau de configuration de Sentinelle")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def config_panel(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Cette commande doit être utilisée dans un serveur.", ephemeral=True
+        )
+        return
+
+    view = SentinelleConfigView(interaction.guild)
+    await interaction.response.send_message(
+        embed=make_config_embed(interaction.guild, view.config),
+        view=view,
+        ephemeral=True
+    )
+
 
 
 # ========== DEMARRAGE ==========
